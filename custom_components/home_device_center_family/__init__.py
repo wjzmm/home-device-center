@@ -27,7 +27,7 @@ def _app_ready() -> bool:
     assets = ("panel.js", "resident-main.js", "resident.css", "resident-auth.js",
               "resident-session.js", "resident-home.js", "resident-model.js",
               "resident-map.js", "resident-socket.js", "vendor-sha256.js",
-              "resident-sharing.js", "resident-capabilities.js")
+              "resident-sharing.js", "resident-qr.js", "vendor-qr.js", "resident-join.js", "resident-personal.js", "resident-capabilities.js")
     return all((ASSETS / name).is_file() for name in assets) and all(
         (PAGES / name).is_file() for name in ("admin.html", "index.html")
     )

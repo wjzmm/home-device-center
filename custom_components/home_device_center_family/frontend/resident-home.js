@@ -2,7 +2,8 @@
 import {escapeText as esc} from "./inventory.js";
 import {ResidentMap} from "./resident-map.js";
 import {markerIcon} from "./markers.js";
-import {summary,shortcuts} from "./resident-capabilities.js";
+import {summary} from "./resident-capabilities.js";
+import {HomePreferences,PersonalEditor,personalHome} from "./resident-personal.js";
 import {snapshot,optionsFor,readBills} from "./resident-model.js";
 import {utilityCharts,utilityChartStyle} from "./utility-charts.js";
 import {homeNetwork,homeNetworkStyle,networkReading} from "./home-network.js";
@@ -69,13 +70,16 @@ export class Home {
     this.bills=[];this.q=s=>root.querySelector(s);this.live=true;
   }
   async start(){
-    const snap=await snapshot(this.hass,safeStorage());
+    this.prefs=new HomePreferences(this.session);
+    const [snap]=await Promise.all([snapshot(this.hass,safeStorage()),this.prefs.load()]);
     if(!this.live)return;
     this.snap=snap;
     this.root.innerHTML='<style>'+utilityChartStyle+homeNetworkStyle+'</style>'+
       '<main id="resident"><section id="homeMap" aria-label="户型"></section>'+
       '<section class="roomPane"><nav id="dailyNav" aria-label="家庭"></nav><div id="roomList"></div></section></main>'+
-      '<dialog id="deviceSheet" aria-labelledby="deviceTitle"></dialog>';
+      '<dialog id="deviceSheet" aria-labelledby="deviceTitle"></dialog>'+
+      '<dialog id="personalSheet" aria-labelledby="personalTitle"></dialog>';
+    this.personal=new PersonalEditor(this,this.q("#personalSheet"));
     this.map=new ResidentMap(this.q("#homeMap"),id=>this.openRoom(id),id=>this.choose(id));
     this.sheet=this.q("#deviceSheet");
     this.sheet.addEventListener("close",()=>{this.target=null;this.review=null;this.msg=null});
@@ -94,7 +98,7 @@ export class Home {
   }
   update(){
     if(!this.live||!this.snap)return;
-    this.home=this.snap.model();this.render();
+    this.home=this.snap.model();this.personal.check();this.render();
     if(this.sheet.open&&this.target&&!this.busy&&!this.msg)this.detail();
   }
   patch(el,markup){
@@ -126,7 +130,7 @@ export class Home {
       if(networkReading(this.hass.states))tabs.push(["network","网络"]);
     }
     if(!tabs.some(([k])=>k===this.view))this.view="rooms";
-    this.q("#dailyNav").hidden=!scene&&tabs.length===1;
+    this.q("#dailyNav").hidden=tabs.length===1;
     this.q("#resident").classList.toggle("overview",!scene&&this.view==="rooms"&&!active&&!this.filter);
     this.patch(this.q("#dailyNav"),tabs.length===1?'<h2>房间</h2>':tabs.map(([k,title])=>
       '<button data-tab="'+k+'" aria-pressed="'+(k===this.view)+'">'+title+'</button>').join(""));
@@ -138,15 +142,19 @@ export class Home {
       html='<button data-up class="roomBack" aria-label="返回所有房间">'+back+esc(title)+'</button>'+
         (this.targets.map((p,i)=>row(p,i,!active)).join("")||empty(this.filter==="attention"?"没有待查看的设备":"暂无设备"));
     }else if(this.view==="rooms"){
-      const roomsHtml=rooms.map(roomRow).join("");
-      if(!roomsHtml)html=empty("还没有可显示的设备");
-      else if(scene)html=roomsHtml;
+      if(!rooms.length)html=empty("还没有可显示的设备");
       else{
-        this.targets=shortcuts(rooms.flatMap(r=>r.points));
-        const quick=this.targets.map((p,i)=>row(p,i,true)).join("");
-        html=overviewCounts(groups)+'<div class="houseColumns'+(quick?' split':'')+'">'+
-          '<section><h2>房间</h2>'+roomsHtml+'</section>'+
-          (quick?'<section><h2>快速查看</h2>'+quick+'</section>':'')+'</div>';
+        const {pins,rest,devices}=personalHome(this.home,this.prefs.value);
+        this.targets=devices;
+        const section=(title,rows,cls)=>rows.length?
+          '<section class="'+cls+'"><h2>'+title+'</h2>'+rows.join("")+'</section>':"";
+        const room=r=>roomRow(r,rooms.indexOf(r));
+        const quick=section("快速查看",devices.map((p,i)=>row(p,i,true)),"personalQuick");
+        const pinned=section("置顶房间",pins.map(room),"personalPins");
+        const others=section(pins.length?"其他房间":"房间",rest.map(room),"personalRooms");
+        html='<div class="personalTop">'+overviewCounts(groups)+this.personal.toolbar()+'</div>'+
+          '<div class="houseColumns'+(quick?' split':'')+'">'+
+          pinned+(pinned||rooms.length>4?quick+others:others+quick)+'</div>';
       }
     }else if(this.view==="scenes"){
       this.targets=scenes;
@@ -163,6 +171,8 @@ export class Home {
     const b=event.target.closest("button");if(!b||b.disabled||!this.live)return;
     const d=b.dataset;
     if(d.tab){this.view=d.tab;this.filter=null;this.room=null;this.bill=null;this.render();this.scrollTop()}
+    if(d.editHome!=null)this.personal.open();
+    if(d.later!=null){this.personal.later=true;this.render()}
     if(Object.hasOwn(filters,d.filter)){this.filter=d.filter;this.room=null;this.render();this.scrollTop()}
     if(d.room!=null)this.openRoom(this.home.rooms[Number(d.room)]?.id??null);
     if(d.up!=null)this.openRoom(null);
@@ -229,6 +239,6 @@ export class Home {
   destroy(){
     this.live=false;clearInterval(this.interval);
     if(this.listener)this.root.removeEventListener("click",this.listener);
-    this.sheet?.close();this.map?.destroy();this.root.replaceChildren();
+    this.personal?.dialog.close();this.sheet?.close();this.map?.destroy();this.root.replaceChildren();
   }
 }

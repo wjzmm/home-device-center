@@ -8,8 +8,10 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import secrets
 import stat
-from typing import Any
+import time
+from typing import Any, NamedTuple
 import unicodedata
 
 try:
@@ -27,16 +29,22 @@ from .household_layout import fields, key, project, require, validate_layout
 
 _KEY = f"{DOMAIN}.household"
 _MAX_REVISION = 2**53 - 1
+_INVITE_TTL = 15 * 60
 _COMMANDS = {
     "read": {},
     "member": {"revision": int, "user_id": str, "role": str, "areas": vol.Any(None, list)},
     "publish": {"revision": int, "layout": vol.Any(None, dict)},
     "control": {"revision": int, "domain": str, "service": str, "data": dict},
+    "invite": {"revision": int, "user_id": str, "role": str, "areas": vol.Any(None, list)},
+    "cancel_invite": {"user_id": str},
+    "inspect": {"ticket": str},
+    "join": {"ticket": str},
 }
 _ERRORS = {
     "offline": "家庭服务未启用",
     "unauthorized": "当前账号无权执行此操作",
     "invalid": "请检查提交的内容",
+    "invalid_invite": "邀请已失效，或登录的账号与邀请不符。",
     "conflict": "家庭设置已更新，请刷新后重试",
     "storage": "无法核实家庭设置，请管理员检查存储后重试",
     "failed": "操作未能确认，请刷新查看状态",
@@ -157,14 +165,17 @@ def _visible(hass, user, areas, entries):
     return visible
 
 
-def _read(hass, doc, user, users):
+def _read(hass, doc, user, users, invitations):
     rule = _role(user, doc)
     result = {"revision": doc["revision"], **rule, "allowed": [], "layout": None}
     if rule["role"] == "blocked":
         return result
     if user.is_admin:
         result.update(
-            users=[{"id": u.id, "name": u.name or "", "is_admin": u.is_admin, **_role(u, doc)}
+            users=[{"id": u.id, "name": u.name or "", "is_admin": u.is_admin,
+                    "is_active": u.is_active,
+                    "invite_expires": invitations[u.id].expires if u.id in invitations else None,
+                    **_role(u, doc)}
                    for u in users if not u.system_generated],
             area_options=[{"id": k, "name": v} for k, v in _areas(hass).items()],
             allowed=None,
@@ -178,6 +189,25 @@ def _read(hass, doc, user, users):
     return result
 
 
+def _target_rule(hass, users, msg):
+    target = next((u for u in users if u.id == msg["user_id"]), None)
+    _allow(target and not target.system_generated and not target.is_admin)
+    require(key(target.id))
+    rule = _rule(msg["role"], msg["areas"])
+    if msg["areas"] is not None:
+        require(set(msg["areas"]).issubset(_areas(hass)))
+    return target, rule
+
+
+def _with_rule(doc, user_id, rule):
+    members = dict(doc["members"])
+    if rule == {"role": "view", "areas": None}:
+        members.pop(user_id, None)
+    else:
+        members[user_id] = rule
+    return {**doc, "members": members}
+
+
 def _change(hass, doc, user, users, action, msg):
     _allow(user.is_admin)
     if action == "publish":
@@ -186,19 +216,54 @@ def _change(hass, doc, user, users, action, msg):
         entries = er.async_get(hass).entities.values()
         layout, bindings = project(layout, _visible(hass, user, None, entries))
         return {**doc, "layout": layout, "bindings": bindings}
+    target, rule = _target_rule(hass, users, msg)
+    return _with_rule(doc, target.id, rule)
 
-    target = next((u for u in users if u.id == msg["user_id"]), None)
-    _allow(target and not target.system_generated and not target.is_admin)
-    require(key(target.id))
-    rule = _rule(msg["role"], msg["areas"])
-    if msg["areas"] is not None:
-        require(set(msg["areas"]).issubset(_areas(hass)))
-    members = dict(doc["members"])
-    if rule == {"role": "view", "areas": None}:
-        members.pop(target.id, None)
-    else:
-        members[target.id] = rule
-    return {**doc, "members": members}
+
+class _Invite(NamedTuple):
+    """One in-memory offer per recipient. No portable login or persisted secret."""
+    digest: bytes
+    issuer: str
+    role: str
+    areas: tuple[str, ...] | None
+    expires: int
+    deadline: float
+
+
+def _prune(invitations, users, hass):
+    """Called with a fresh HA user list while holding the household lock."""
+    accounts = {u.id: u for u in users if u.is_active and not u.system_generated}
+    now, tick = time.time(), time.monotonic()
+    areas = _areas(hass)
+    for uid, offer in list(invitations.items()):
+        if (now >= offer.expires or tick >= offer.deadline
+                or uid not in accounts or accounts[uid].is_admin
+                or offer.issuer not in accounts or not accounts[offer.issuer].is_admin
+                or (offer.areas and not set(offer.areas).issubset(areas))):
+            del invitations[uid]
+
+
+def _issue(invitations, hass, user, users, msg):
+    _allow(user.is_admin)
+    target, rule = _target_rule(hass, users, msg)
+    _allow(target.is_active)
+    require(rule["role"] in ("view", "control") and rule["areas"] != [])
+    areas = tuple(rule["areas"]) if rule["areas"] else None
+    ticket = secrets.token_urlsafe(32)
+    expires = int(time.time()) + _INVITE_TTL
+    invitations[target.id] = _Invite(
+        hashlib.sha256(ticket.encode("ascii")).digest(), user.id, rule["role"],
+        areas, expires, time.monotonic() + _INVITE_TTL,
+    )
+    return {"ticket": ticket, "expires": expires}
+
+
+def _offer_rule(invitations, user, ticket):
+    offer = invitations.get(user.id)
+    if (not offer or not isinstance(ticket, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket)
+            or not secrets.compare_digest(offer.digest, hashlib.sha256(ticket.encode("ascii")).digest())):
+        raise _Rejected("invalid_invite")
+    return _rule(offer.role, list(offer.areas) if offer.areas else None)
 
 
 async def _control(hass, connection, doc, user, msg):
@@ -256,6 +321,7 @@ class _Household:
         self.doc = None
         self.fingerprint = None
         self.generation = None
+        self.invitations: dict[str, _Invite] = {}
 
     async def request(self, hass, connection, action, msg):
         require(msg["type"] == f"hdc_family/{action}"
@@ -274,7 +340,8 @@ class _Household:
             except Exception as exc:
                 raise _Rejected("storage") from exc
             users = []
-            if session.is_admin and action in ("read", "member"):
+            if (action in ("inspect", "join")
+                    or (session.is_admin and action in ("read", "member", "invite", "cancel_invite"))):
                 users = await hass.auth.async_get_users()
                 user = next((u for u in users if u.id == session.id), None)
             else:
@@ -283,18 +350,39 @@ class _Household:
                    and session.is_admin == user.is_admin and connection.user is session)
             if generation is not self.generation or hass.is_stopping:
                 raise _Rejected("offline")
+            if users and self.invitations:
+                _prune(self.invitations, users, hass)
             if action == "read":
-                return _read(hass, doc, user, users)
-            _allow(user.is_admin if action != "control" else _role(user, doc)["role"] == "control")
-            require(type(msg["revision"]) is int)
-            if msg["revision"] != doc["revision"]:
-                raise _Rejected("conflict")
-            if action == "control":
-                await _control(hass, connection, doc, user, msg)
-                return {"revision": doc["revision"]}
+                return _read(hass, doc, user, users, self.invitations)
+            if action == "cancel_invite":
+                _allow(user.is_admin)
+                require(key(msg["user_id"]))
+                if self.invitations.pop(msg["user_id"], None) is None:
+                    raise _Rejected("invalid_invite")
+                return {"cancelled": True}
+            if action in ("inspect", "join"):
+                # Only the authenticated recipient may preview or apply this exact
+                # rule. The client cannot substitute its own role, areas or target.
+                rule = _offer_rule(self.invitations, user, msg["ticket"])
+                if action == "inspect":
+                    areas = _areas(hass)
+                    return {**rule, "rooms": [areas[a] for a in rule["areas"] or ()]}
+                require(doc["revision"] < _MAX_REVISION)
+                del self.invitations[user.id]
+                updated = _with_rule(doc, user.id, rule)
+            else:
+                _allow(user.is_admin if action != "control" else _role(user, doc)["role"] == "control")
+                require(type(msg["revision"]) is int)
+                if msg["revision"] != doc["revision"]:
+                    raise _Rejected("conflict")
+                if action == "control":
+                    await _control(hass, connection, doc, user, msg)
+                    return {"revision": doc["revision"]}
+                require(doc["revision"] < _MAX_REVISION)
+                if action == "invite":
+                    return _issue(self.invitations, hass, user, users, msg)
+                updated = _change(hass, doc, user, users, action, msg)
 
-            require(doc["revision"] < _MAX_REVISION)
-            updated = _change(hass, doc, user, users, action, msg)
             updated["revision"] += 1
             try:
                 await self.store.async_save(updated)
@@ -303,6 +391,12 @@ class _Household:
             except Exception as exc:
                 raise _Rejected("storage") from exc
             self.doc, self.fingerprint = persisted, stamp
+            # Other accounts can still accept their own offers against the
+            # latest document. Only a drawing change affects the entire family.
+            if action == "publish":
+                self.invitations.clear()
+            elif action == "member":
+                self.invitations.pop(msg["user_id"], None)
             return {"revision": updated["revision"]}
 
 
@@ -330,7 +424,7 @@ def _command(action):
 
 
 async def async_setup(hass) -> None:
-    """Register the four commands once. A reloaded entry rereads durable policy."""
+    """Register commands once. A reloaded entry rereads only durable policy."""
     runtime = hass.data.get(_KEY)
     if runtime is None:
         runtime = _Household(hass)
@@ -356,3 +450,4 @@ async def async_unload(hass) -> None:
         runtime.generation = None
         async with runtime.lock:
             runtime.doc = None
+            runtime.invitations.clear()

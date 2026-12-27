@@ -124,3 +124,40 @@ dialog h3{margin:14px 0 5px}
 .familyRow button,.familyRow a{font-size:.94rem}
 .familyShare .familyLink{width:100%;padding:10px;background:var(--soft);color:var(--ink);border:1px solid var(--line);border-radius:8px}
 @media(max-width:420px){.siteHead{gap:9px}.siteHead h1{font-size:1.1rem}.topActions{gap:11px}}
+
+/* Personal home. The map and status list stay usable during first use. */
+#resident .personalTop{display:flex;align-items:center;flex-wrap:wrap;column-gap:18px;padding-block:5px;border-bottom:1px solid var(--line)}
+#resident .personalTop .houseSummary{margin:0;padding:0;border:0}
+#resident .personalBar{display:flex;align-items:center;gap:16px;flex:auto;font-size:.925rem}
+#resident .personalBar [data-edit-home]:only-child{margin-left:auto}
+#resident .personalBar [data-later]{margin-left:auto;color:var(--muted)}
+#resident .personalBar [data-later],#resident .personalBar [data-edit-home]{min-width:44px}
+#resident:not(.plain) .houseColumns{grid-template-columns:minmax(0,1fr);gap:20px;padding-top:18px}
+@media(min-width:801px){
+  #resident.plain .houseColumns.split .personalQuick{grid-area:1 / 2 / span 2}
+}
+#personalSheet{padding-top:0;max-width:min(468px,calc(100vw - 30px));overscroll-behavior:contain}
+#personalSheet .sheetTop{position:sticky;top:0;z-index:1;padding-block:8px;margin-bottom:0;background:var(--paper);border-bottom:1px solid var(--line)}
+#personalSheet .sheetTop [data-save-home]{font-weight:650}
+#personalSheet .personalOptions h3{display:flex;gap:8px;justify-content:space-between;align-items:center;margin-top:22px}
+#personalSheet .personalOptions h3 small{font-weight:400}
+#personalSheet p{margin:5px 0;font-size:.91rem}
+#personalSheet p[role=alert]{color:var(--hot)}
+#personalSheet summary{padding-block:14px;color:var(--muted);cursor:pointer;font-size:.93rem}
+#personalSheet label{min-height:48px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;cursor:pointer}
+#personalSheet label+label,#personalSheet details+details{border-top:1px solid var(--line)}
+#personalSheet label:has(:disabled){color:var(--muted)}
+#personalSheet input{flex:none;accent-color:var(--blue);width:20px;height:20px;margin:0}
+#personalSheet [data-reset-home]{margin-top:14px}
+@media(max-width:800px){#personalSheet{max-width:100vw}}
+
+/* Invitation preview and local QR rendering */
+.familyShare .inviteCode{background:white;margin:12px auto 16px;width:min(100%,248px);aspect-ratio:1;border-radius:10px;padding:4px}
+.familyShare .inviteCode svg{display:block;width:100%;height:auto}
+.joinBody dl{width:100%;margin:16px 0;text-align:left;border-bottom:1px solid var(--line)}
+.joinBody dl div{display:flex;justify-content:space-between;gap:18px;border-top:1px solid var(--line);padding:15px 0}
+.joinBody dt{color:var(--muted);flex:none}
+.joinBody dd{margin:0;overflow-wrap:anywhere;text-align:right}
+.joinBody p{font-size:.94rem;line-height:1.6;overflow-wrap:anywhere}
+.joinLinks{display:flex;justify-content:space-between;gap:12px;width:100%;flex-wrap:wrap}
+.joinLinks button:only-child{margin:auto}

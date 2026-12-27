@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import {takeInvite,rememberInvite,forgetInvite,previewInvite,acceptInvite,joinScreen} from "./resident-join.js";
 import {Auth} from "./resident-auth.js";
 import {connectHA} from "./resident-socket.js";
 import {Session,identity,readAccess} from "./resident-session.js";
@@ -16,9 +17,10 @@ const mode=matchMedia("(prefers-color-scheme: dark)");
 const symbol=p=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+p+'"/></svg>';
 const mark=symbol("M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10");
 const person=symbol("M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0M15 9a3 3 0 1 1-6 0 3 3 0 0 1 6 0M5.6 19a6.7 5.7 0 0 1 12.8 0");
+let invite=null,offered=false;
 let auth,session,conn,page,sharing,revision=0,retries=0,timer,loginId,checking=false;
 function clean(){
-  revision++;clearTimeout(timer);checking=false;
+  offered=false;revision++;clearTimeout(timer);checking=false;
   sharing?.destroy();sharing=null;
   page?.destroy();page=null;
   session?.stop();session=null;
@@ -27,10 +29,12 @@ function clean(){
 }
 function login(message=""){
   clean();
+  if(invite===false){app.innerHTML=joinScreen(null,null);return}
   app.innerHTML='<main class="gate"><div class="gateBody"><div class="logo">'+mark+'</div>'+
-    '<h1>'+(admin?"家庭管理":"我的家")+'</h1><p>使用你的 Home Assistant 账号</p>'+
+    (invite?'<h1>加入家庭</h1><p>请使用收到邀请的 Home Assistant 账号登录，确认房间和权限后即可加入。</p>':'<h1>'+(admin?"家庭管理":"我的家")+'</h1><p>使用你的 Home Assistant 账号</p>')+
     '<button class="primary" data-login>登录</button>'+
     '<label class="remember"><input type="checkbox" id="remember">在这台设备上保持登录</label>'+
+    (invite?'<button data-skip-invite>暂不加入</button>':"")+
     (message?'<p role="alert">'+esc(message)+'</p>':'')+'</div></main>';
 }
 function shell(user){
@@ -68,6 +72,17 @@ async function start(callback=false){
     const user=await identity(c);if(round!==revision)return;
     if(admin&&!user.is_admin){
       clean();app.innerHTML='<main id="denied" class="opening"><h1>仅限家庭管理员</h1><a href="./index.html">返回我的家</a><button data-logout>退出登录</button></main>';return;
+    }
+    if(invite!==null){
+      let offer=null;
+      if(invite&&!user.is_admin){
+        try{offer=await previewInvite(c,invite)}
+        catch(e){if(["offline","timeout","disconnected","auth_invalid"].includes(e.code))throw e}
+      }
+      if(round!==revision)return;
+      offered=!!offer;
+      app.innerHTML=joinScreen(user,offer);
+      return;
     }
     let policy;
     try{policy=await readAccess(c,user)}
@@ -120,9 +135,33 @@ async function start(callback=false){
 }
 app.addEventListener("click",async e=>{
   const b=e.target.closest("button");if(!b||b.disabled)return;
+  if(b.hasAttribute("data-skip-invite")){
+    invite=null;forgetInvite(window);start();return;
+  }
+  if(b.hasAttribute("data-switch-account")){
+    clean();app.innerHTML='<div class="opening">正在退出…</div>';
+    try{await auth.logout();login()}catch{login("请重新登录。")}
+    return;
+  }
+  if(b.hasAttribute("data-join")&&offered&&invite&&conn&&e.isTrusted){
+    if(loginId!==auth.current()?.refresh){login("账号已更改，请重新登录。");return}
+    const round=revision;
+    offered=false;
+    for(const btn of app.querySelectorAll("button"))btn.disabled=true;
+    b.textContent="正在加入…";
+    try{
+      await acceptInvite(conn,invite);
+      if(round!==revision)return;
+      invite=null;forgetInvite(window);start();
+    }catch{
+      if(round!==revision)return;
+      app.innerHTML='<main class="opening"><h1>未能确认加入结果</h1><p>请检查连接，或返回首页核对已生效的权限。</p><button data-retry>重新核对邀请</button><button data-skip-invite>返回首页</button></main>';
+    }
+    return;
+  }
   if(b.hasAttribute("data-login")){
     b.disabled=true;
-    try{await auth.begin(app.querySelector("#remember").checked)}catch{login("无法开始登录，请检查浏览器存储权限。")}
+    try{if(invite)rememberInvite(window,invite);await auth.begin(app.querySelector("#remember").checked)}catch{forgetInvite(window);login("无法开始登录，请检查浏览器存储权限。")}
   }
   if(b.hasAttribute("data-sharing"))sharing?.open();
   if(b.hasAttribute("data-account"))app.querySelector("#account").showModal();
@@ -150,5 +189,12 @@ document.addEventListener("visibilitychange",async()=>{
 });
 try{
   if(window.top.location.origin!==location.origin)throw Error();
+  if(!admin){
+    invite=takeInvite(window);
+    window.addEventListener("hashchange",()=>{
+      if(!location.hash.startsWith("#invite"))return;
+      invite=takeInvite(window);start();
+    });
+  }
   auth=new Auth();start(true);
 }catch{app.textContent="无法打开。请在浏览器中直接访问，并允许使用站点存储。"}
