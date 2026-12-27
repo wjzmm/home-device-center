@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // A request is not a login. Only an authenticated administrator can issue
-// a link, view the queue and explicitly create a local non-admin HA user.
+// a link, view the queue and approve a new local account.
 import {escapeText as esc} from "./inventory.js";
 
 const style='<style>'+
@@ -21,7 +21,9 @@ const style='<style>'+
   '.enrollSheet .qr{margin:14px auto;background:white;border-radius:9px;width:min(248px,100%);padding:4px}'+
   '.enrollSheet .qr svg{display:block;width:100%;height:auto}'+
   '.enrollSheet .qr:empty{display:none}'+
-  '.enrollSheet .secret{padding:15px;background:var(--soft);border-radius:10px;user-select:text;font-size:1.1rem}'+
+  '.enrollGate .appWarning{color:var(--hot);font-weight:550;margin:14px 0 4px}'+
+  '.enrollGate label.appTrust{display:flex;align-items:center;gap:10px;min-height:44px;margin:0}'+
+  '.enrollGate .appTrust input{width:21px;height:21px;min-height:0;flex:none;margin:0;padding:0;accent-color:var(--blue)}'+
   '.enrollSheet button:disabled{cursor:default}'+
   '.enrollSheet .caution,.enrollSheet [role=alert]{color:var(--hot)}'+
   '.enrollSheet .mainAction{background:#0866d8;color:white;font-weight:600}'+
@@ -49,10 +51,10 @@ const adminNotice={
   invalid:"请核对账号、房间和权限。",
   conflict:"家庭设置已有变化，请刷新后重新核对。",
   duplicate:"登录名已被使用。请家人换一个登录名重新申请。",
-  storage:"未能保存权限。请先在 HA 用户管理核对账号，再重新申请。",
-  partial:"账号可能已部分创建。请先到 HA 用户管理核对账号和权限，勿重复审批。",
-  failed:"未能确认处理结果，请在 HA 用户管理核对后再继续。",
-  unknown:"无法确认处理结果。请刷新列表，若已提交审批，请先在 HA 核对账号。"
+  storage:"未能保存权限，请刷新后重新核对。",
+  partial:"暂时无法确认审批结果，请刷新核对。",
+  failed:"未能确认处理结果，请刷新申请列表。",
+  unknown:"无法确认处理结果，请刷新列表核对。"
 };
 const titleLink='<a href="./index.html">去登录</a>';
 
@@ -70,47 +72,103 @@ export function applicationFields(name,username){
   return {name:name.trim(),username:username.trim()};
 }
 
-export async function submitApplication(ticket,name,username,signal){
-  need(ticketOK(ticket),"expired");
-  const fields=applicationFields(name,username);
+// No login cookie, URL parameters or redirects. Never echo raw transport errors.
+async function post(step,fields,signal){
+  const ctrl=new AbortController(),abort=()=>ctrl.abort();
+  if(signal?.aborted)throw fail("unknown");
+  signal?.addEventListener("abort",abort,{once:true});
+  const timer=setTimeout(abort,15000);
   let response,body;
   try{
-    response=await fetch("/api/hdc_family/apply",{
+    response=await fetch("/api/hdc_family/"+step,{
       method:"POST",mode:"same-origin",credentials:"omit",redirect:"error",cache:"no-store",
       referrerPolicy:"strict-origin",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({ticket,...fields}),signal
+      body:JSON.stringify(fields),signal:ctrl.signal
     });
     body=await response.json();
   }catch{throw fail("unknown")}
+  finally{clearTimeout(timer);signal?.removeEventListener("abort",abort)}
   if(!response.ok||body?.error){
-    throw fail(["expired","busy","invalid"].includes(body?.error)?body.error:"unknown");
+    const allowed=step==="finish"?["expired","busy","invalid","partial","failed","duplicate"]:["expired","busy","invalid"];
+    throw fail(response.status===410?"expired":allowed.includes(body?.error)?body.error:"unknown");
   }
-  need(codeOK(body?.code)&&timeOK(body.expires),"unknown");
-  return {code:body.code,expires:body.expires};
+  return body;
 }
 
-// Never restore a request from local storage or fetch a list in the public view.
+export async function submitApplication(ticket,name,username,signal){
+  need(ticketOK(ticket),"expired");
+  const fields=applicationFields(name,username);
+  const body=await post("apply",{flow:"self",ticket,...fields},signal);
+  need(codeOK(body?.code)&&timeOK(body.expires)&&ticketOK(body.receipt),"unknown");
+  return {code:body.code,expires:body.expires,receipt:body.receipt};
+}
+
+export async function requestStatus(receipt,signal){
+  need(ticketOK(receipt),"expired");
+  const body=await post("status",{receipt},signal);
+  need(["pending","approved"].includes(body?.state)&&timeOK(body.expires),"unknown");
+  return {state:body.state,expires:body.expires};
+}
+
+export function passwordValid(value,login){
+  return text(value)&&value.trim().toLowerCase()!==login&&value.length<=72&&Array.from(value).length>=12&&
+    !/[\p{C}\u2028\u2029]/u.test(value)&&new TextEncoder().encode(value).length<=72;
+}
+
+export async function createAccount(receipt,password,login,signal){
+  need(ticketOK(receipt),"expired");
+  need(passwordValid(password,login));
+  const result=await post("finish",{receipt,password},signal);
+  need(result?.created===true,"unknown");
+}
+
+const finishNotice={
+  invalid:"密码不符合要求，请重新设置。",
+  busy:"操作太频繁，请稍后再试。",
+  duplicate:"该登录名已被使用，请重新扫码申请其他登录名。",
+  partial:"需要管理员核对账号和权限，请先联系管理员。",
+  failed:"未能创建账号，请联系管理员核对后重新申请。",
+  unknown:"暂时无法确认账号状态。请先尝试登录，或联系管理员核对。"
+};
+
+// The browser that submitted the application keeps the receipt in memory.
+// Reloading or leaving the page abandons this flow. A code is never a receipt.
 export function openApplication(app,ticket){
   const root=document.createElement("main");
   const controller=new AbortController();
+  const q=s=>root.querySelector(s);
+  let receipt=null,login=null,poll,expiry;
+  const active=()=>root.isConnected&&!controller.signal.aborted;
+  const clear=()=>{
+    clearTimeout(poll);clearTimeout(expiry);
+    for(const field of root.querySelectorAll("input[type=password]"))field.value="";
+  };
+  const render=body=>{
+    clear();
+    root.innerHTML=style+'<div class="gateBody">'+body+'</div>';
+  };
+  const stop=()=>{
+    ticket=receipt=login=null;clear();controller.abort();
+    root.replaceChildren();root.remove();
+  };
+  const finish=body=>{
+    ticket=receipt=login=null;controller.abort();render(body+titleLink);
+  };
+  const invalid=()=>finish('<h1>申请已失效</h1><p role="alert">申请已过期或被撤销，请联系管理员重新生成申请码。</p>');
   root.className="gate enrollGate";
   app.replaceChildren(root);
-  const render=body=>{root.innerHTML=style+'<div class="gateBody">'+body+'</div>'};
-  const stop=()=>{ticket=null;controller.abort();root.replaceChildren();root.remove()};
-  const invalid=()=>render('<h1>无法申请</h1><p role="alert">'+publicNotice.expired+'</p>'+titleLink);
   if(!ticketOK(ticket)){invalid();return {destroy:stop}}
-  render('<h1>申请家庭账号</h1><p>管理员核对后，你就可以在家登录。</p>'+
+  render('<h1>申请家庭账号</h1><p>通过后在此设置密码。请保留本页，不要刷新。</p>'+
     '<div class="appFields">'+
     '<label for="applyName">昵称</label><input id="applyName" data-apply-name required autocomplete="off" maxlength="64">'+
     '<label for="applyUsername">登录名</label><input id="applyUsername" data-apply-username required autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="usernameHelp" maxlength="32">'+
     '<small id="usernameHelp">3 至 32 位，小写字母开头，可用数字和下划线。</small></div>'+
     '<p role="alert"></p><button class="primary" data-apply-submit>提交申请</button>'+
     '<a href="./index.html">已有账号，去登录</a>');
-  const q=s=>root.querySelector(s);
   const name=q("[data-apply-name]"),username=q("[data-apply-username]");
   const submit=q("[data-apply-submit]"),error=q("[role=alert]");
   const send=async event=>{
-    if(!event.isTrusted||submit.disabled||!ticket||!root.isConnected)return;
+    if(!event.isTrusted||submit.disabled||!ticket||!active())return;
     let fields;
     try{fields=applicationFields(name.value,username.value)}
     catch(e){
@@ -120,28 +178,109 @@ export function openApplication(app,ticket){
     }
     submit.disabled=name.disabled=username.disabled=true;
     submit.textContent="正在提交…";error.textContent="";
-    const timer=setTimeout(()=>controller.abort(),15000);
     try{
       const result=await submitApplication(ticket,fields.name,fields.username,controller.signal);
-      if(!root.isConnected)return;
-      ticket=null;
-      render('<h1>等待管理员确认</h1><p>请当面出示核对码</p>'+
-        '<strong class="appCode" data-apply-code>'+result.code+'</strong>'+
-        '<small>'+timeLabel(result.expires)+' 到期</small>'+
-        '<p>登录名为 '+esc(fields.username)+'。通过后，请向管理员当面领取初始密码，登录后及时更改。</p>'+titleLink);
+      if(!active())return;
+      ticket=null;receipt=result.receipt;login=fields.username;
+      waitForReview(result.code,result.expires);
     }catch(e){
-      if(!root.isConnected)return;
-      if(e.code==="expired"){ticket=null;invalid();return}
+      if(!active())return;
+      if(e.code==="expired"){invalid();return}
       error.textContent=notice(e.code,publicNotice);
       if(e.code==="busy"||e.code==="invalid"){
         submit.disabled=name.disabled=username.disabled=false;
         submit.textContent="提交申请";
       }else{ticket=null;submit.textContent="请与管理员核对"}
-    }finally{clearTimeout(timer)}
+    }
   };
   submit.addEventListener("click",send);
   username.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing)send(e)});
   return {destroy:stop};
+
+  function waitForReview(code,expires){
+    render('<h1>等待管理员确认</h1><p>请当面出示核对码</p>'+
+      '<strong class="appCode" data-apply-code>'+code+'</strong>'+
+      '<small>'+timeLabel(expires)+' 到期</small>'+
+      '<p>请保留本页，通过后即可设置密码。</p><small role="status"></small>'+
+      '<button data-apply-check>检查进度</button>');
+    const check=q("[data-apply-check]"),status=q("[role=status]");
+    const schedule=()=>{
+      clearTimeout(poll);
+      if(active()&&!document.hidden&&check.isConnected&&!check.disabled)poll=setTimeout(refresh,5000);
+    };
+    const visibility=()=>{if(document.hidden)clearTimeout(poll);else refresh()};
+    async function refresh(){
+      if(!active()||document.hidden||!check.isConnected||check.disabled)return;
+      clearTimeout(poll);check.disabled=true;status.textContent="";
+      try{
+        const result=await requestStatus(receipt,controller.signal);
+        if(!active()||!check.isConnected)return;
+        if(result.state==="approved"){
+          document.removeEventListener("visibilitychange",visibility);
+          askPassword(result.expires);return;
+        }
+        status.textContent="还在等待审批";
+      }catch(e){
+        if(!active()||!check.isConnected)return;
+        if(e.code==="expired"){invalid();return}
+        status.textContent="暂时无法查询，稍后自动重试。";
+      }finally{check.disabled=false;schedule()}
+    }
+    document.addEventListener("visibilitychange",visibility,{signal:controller.signal});
+    check.addEventListener("click",refresh);
+    schedule();
+    // Allow a last-minute approval to extend the server-side expiry.
+    expiry=setTimeout(invalid,1800000);
+  }
+
+  function askPassword(expires){
+    const http=location.protocol!=="https:";
+    render('<h1>设置密码</h1><p>'+esc(login)+' 已通过审批，请在 '+timeLabel(expires)+' 前完成。</p>'+
+      '<div class="appFields">'+
+      '<label for="newSecret">新密码</label><input id="newSecret" data-apply-password type="password" autocomplete="new-password" required aria-describedby="secretHelp">'+
+      '<small id="secretHelp">至少 12 个字符，最多 72 字节，不能与登录名相同。</small>'+
+      '<label for="repeatSecret">确认密码</label><input id="repeatSecret" data-apply-repeat type="password" autocomplete="new-password" required>'+
+      (http?'<p class="appWarning">当前使用 HTTP，密码会以明文发送。建议改用 HTTPS。请勿在公共网络上继续。</p>'+
+        '<label class="appTrust"><input type="checkbox" data-apply-trust>我正在使用可信的家庭网络</label>':"")+
+      '</div><p role="alert"></p><button class="primary" data-apply-finish'+(http?" disabled":"")+'>设置密码并创建账号</button>');
+    const first=q("[data-apply-password]"),second=q("[data-apply-repeat]"),trust=q("[data-apply-trust]");
+    const button=q("[data-apply-finish]"),message=q("[role=alert]");
+    const expireAt=Date.now()+900000;
+    expiry=setTimeout(invalid,900000);
+    trust?.addEventListener("change",()=>{button.disabled=!trust.checked});
+    const save=async event=>{
+      if(!event.isTrusted||button.disabled||!button.isConnected||!active()||document.hidden||(http&&!trust?.checked))return;
+      if(!passwordValid(first.value,login)){
+        message.textContent="请核对长度，避免只用空格、使用控制字符或重复登录名。";first.focus();return;
+      }
+      if(first.value!==second.value){
+        message.textContent="两次输入不一致，请再确认一次。";second.value="";second.focus();return;
+      }
+      button.disabled=first.disabled=second.disabled=true;
+      if(trust)trust.disabled=true;
+      button.textContent="正在创建…";message.textContent="";
+      clearTimeout(expiry);
+      try{
+        const submitted=createAccount(receipt,first.value,login,controller.signal);
+        first.value=second.value="";
+        await submitted;
+        if(active())finish('<h1>账号已创建</h1><p>请在家中网络使用 '+esc(login)+' 登录。</p>');
+      }catch(e){
+        if(!active())return;
+        if(e.code==="expired"){invalid();return}
+        const reason=notice(e.code,finishNotice);
+        if(e.code!=="invalid"&&e.code!=="busy"){
+          finish('<h1>请核对账号</h1><p role="alert">'+reason+'</p>');return;
+        }
+        expiry=setTimeout(invalid,Math.max(0,expireAt-Date.now()));
+        button.disabled=first.disabled=second.disabled=false;
+        if(trust)trust.disabled=false;
+        button.textContent="设置密码并创建账号";message.textContent=reason;first.focus();
+      }
+    };
+    button.addEventListener("click",save);
+    second.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing)save(e)});
+  }
 }
 
 const btn=(key,label,primary=false)=>'<button type="button" data-enroll-'+key+
@@ -161,11 +300,12 @@ export function parseQueue(doc){
   const area_options=doc.area_options.map(({id,name})=>{
     need(text(id)&&text(name));return {id,name};
   });
-  const pending=doc.pending.map(({id,name,username,code,expires})=>{
+  const pending=doc.pending.map(({id,name,username,code,expires,state})=>{
+    need(state==="pending"||state==="approved");
     need(text(id)&&timeOK(expires)&&codeOK(code));
     const clean=applicationFields(name,username);
     need(clean.name===name&&clean.username===username);
-    return {id,name,username,code,expires};
+    return {id,name,username,code,expires,state};
   });
   for(const items of [area_options,pending])need(new Set(items.map(v=>v.id)).size===items.length);
   return {revision:doc.revision,available:doc.available,link_expires:doc.link_expires,area_options,pending};
@@ -173,16 +313,12 @@ export function parseQueue(doc){
 
 export function approveMessage(doc,id,role,areas,verified){
   const request=doc.pending.find(r=>r.id===id);
-  need(doc.available&&request&&verified===true&&Object.hasOwn(roles,role)&&typeof role==="string");
+  need(doc.available&&request?.state==="pending"&&verified===true&&Object.hasOwn(roles,role)&&typeof role==="string");
   need(request.expires*1000>Date.now(),"expired");
   need(areas===null||(Array.isArray(areas)&&areas.length>0&&new Set(areas).size===areas.length&&
     areas.every(a=>doc.area_options.some(v=>v.id===a))));
-  return {type:"hdc_family/enroll_approve",request_id:id,revision:doc.revision,role,areas:areas?.slice()??null};
+  return {type:"hdc_family/enroll_approve",flow:"self",request_id:id,revision:doc.revision,role,areas:areas?.slice()??null};
 }
-
-// Keep the initial password out of markup, attributes, errors, logs and storage.
-// It lives only for the current approval dialog, never in the pending queue.
-const secrets=new WeakMap();
 
 export class Enroll{
   constructor(session,host){
@@ -197,8 +333,6 @@ export class Enroll{
     this.dialog.addEventListener("close",()=>{if(!this.dialog.open)this.reset()});
     this.dialog.addEventListener("change",()=>this.sync());
     this.dialog.addEventListener("click",e=>this.click(e));
-    this.hide=()=>{if(document.hidden)this.hidePassword()};
-    document.addEventListener("visibilitychange",this.hide);
     host.append(this.dialog);
     this.tick=0;
   }
@@ -213,7 +347,6 @@ export class Enroll{
     this.dialog.replaceChildren();
   }
   destroy(){
-    document.removeEventListener("visibilitychange",this.hide);
     this.reset();this.dialog.close();this.dialog.remove();
   }
   open(){
@@ -222,10 +355,9 @@ export class Enroll{
     this.refresh();
   }
   clearSecrets(){
-    clearTimeout(this.expiry);clearTimeout(this.hideTimer);
-    const pw=this.q("[data-enroll-password]");
-    if(pw)pw.textContent="";
-    secrets.delete(this);
+    clearTimeout(this.expiry);
+    const link=this.q("[data-enroll-link]");
+    if(link)link.value="";
   }
   show(heading,body){
     this.clearSecrets();this.pending=null;
@@ -252,11 +384,11 @@ export class Enroll{
     const d=this.doc;
     const active=d.link_expires&&d.link_expires*1000>Date.now();
     const list=d.pending.map((r,i)=>'<button class="entry" data-enroll-request="'+i+'"><span>'+
-      esc(r.name)+'<small>'+esc(r.username)+'</small></span><small>'+timeLabel(r.expires)+' 到期 ›</small></button>').join("");
+      esc(r.name)+'<small>'+esc(r.username)+(r.state==="approved"?' · 待设置密码':' · 待审批')+'</small></span><small>'+timeLabel(r.expires)+' 到期 ›</small></button>').join("");
     this.show("账号申请",(message?'<p role="status">'+esc(message)+'</p>':"")+
-      '<div class="entry"><h3>待审批'+(list?' · '+d.pending.length:'')+'</h3>'+btn("refresh","刷新")+'</div>'+
+      '<div class="entry"><h3>进行中'+(list?' · '+d.pending.length:'')+'</h3>'+btn("refresh","刷新")+'</div>'+
       (list||'<p>暂无新申请</p>')+
-      (d.available?'<p>家人扫码填写昵称和登录名。提交后，点「刷新」查看申请。</p>':
+      (d.available?'<p>家人扫码填写昵称和登录名。请保留扫码页面，通过后由本人设置密码。</p>':
         '<p role="alert">'+adminNotice.unavailable+'</p>')+
       (active?'<p>上次的二维码将在 '+timeLabel(d.link_expires)+' 失效。</p>':"")+
       actions(active?btn("cancel","撤销二维码"):"",d.available?btn("start",active?"重新生成":"生成申请码",true):""));
@@ -265,7 +397,7 @@ export class Enroll{
     const link=applicationLink(this.session.applicationBase||location.href,ticket);
     need(timeOK(expires)&&expires*1000>Date.now(),"expired");
     this.show("扫码申请账号",'<div class="qr" data-enroll-qr role="img" aria-label="账号申请二维码"></div>'+
-      '<p>仅供一人申请，15 分钟有效，'+timeLabel(expires)+' 到期。申请通过后才能登录。</p>'+
+      '<p>仅供一人申请，15 分钟有效，'+timeLabel(expires)+' 到期。请家人保持扫码页打开。</p>'+
       actions(btn("cancel","撤销二维码"),btn("copy","复制申请链接"))+
       '<input type="text" aria-label="账号申请链接" readonly hidden autocomplete="off" data-enroll-link>'+
       '<p>家人提交后，请点「查看申请」并当面核对。</p>'+actions(btn("refresh","查看申请",true)));
@@ -282,6 +414,12 @@ export class Enroll{
   edit(i,back=false){
     const r=this.doc.pending[i];
     need(r);this.request=r;this.index=i;
+    if(r.state==="approved"){
+      this.show("待设置密码",row("昵称",r.name)+row("登录名",r.username)+
+        '<p>请家人在 '+timeLabel(r.expires)+' 前回到原扫码页面设置密码。设置完成后账号才会创建。</p>'+
+        actions(btn("back","返回列表"),btn("deny","撤销批准")));
+      return;
+    }
     if(!back){this.role="view";this.areas=[];this.verified=false}
     const d=this.doc;
     this.show("核对申请",row("昵称",r.name)+row("登录名",r.username)+
@@ -312,27 +450,16 @@ export class Enroll{
     const r=this.request;
     const msg=approveMessage(this.doc,r.id,this.role,this.areas,this.verified);
     const rooms=this.areas===null?"全部房间":this.doc.area_options.filter(a=>this.areas.includes(a.id)).map(a=>a.name).join("、");
-    this.show("确认创建账号",row("昵称",r.name)+row("登录名",r.username)+row("家庭页权限",roles[this.role])+
-      row("可见房间",rooms)+'<p>将创建仅限本地登录的 HA '+(this.role==="view"?"只读":"普通")+'账号，无管理员权限。</p>'+
-      warning(this.role)+actions(btn("edit","返回修改"),btn("approve","通过并创建",true)));
+    this.show("确认通过申请",row("昵称",r.name)+row("登录名",r.username)+row("家庭页权限",roles[this.role])+
+      row("可见房间",rooms)+'<p>家人设置密码后，将创建仅限本地登录的 HA '+(this.role==="view"?"只读":"普通")+'账号，无管理员权限。</p>'+
+      warning(this.role)+actions(btn("edit","返回修改"),btn("approve","通过申请",true)));
     this.pending=msg;
   }
   received(result){
-    const username=this.request.username;
-    need(result?.username===username&&typeof result.password==="string"&&/^[!-~]{12,256}$/.test(result.password),"partial");
-    this.show("账号已创建",row("登录名",username)+
-      '<p>请当面交给本人。关闭后无法再查看初始密码。</p>'+
-      '<div class="secret" data-enroll-password hidden dir="ltr"></div>'+
-      actions(btn("reveal","查看初始密码"))+
-      '<p>请家人用这个账号登录，在 HA 的个人资料中更改密码。仅限本地登录。</p>');
-    secrets.set(this,result.password);
-  }
-  hidePassword(){
-    clearTimeout(this.hideTimer);
-    const pw=this.q("[data-enroll-password]");
-    if(!pw)return;
-    pw.textContent="";pw.hidden=true;
-    this.q("[data-enroll-reveal]").textContent="查看初始密码";
+    need(result?.approved===true&&timeOK(result.expires)&&!Object.hasOwn(result,"password"),"partial");
+    this.show("申请已通过",row("登录名",this.request.username)+
+      '<p>请家人在 '+timeLabel(result.expires)+' 前回到原扫码页面，自行设置密码。设置完成后才能在家中网络登录。</p>'+
+      actions(btn("refresh","查看申请")));
   }
   async commit(msg,stamp){
     this.busy=true;
@@ -347,7 +474,7 @@ export class Enroll{
         case "hdc_family/enroll_cancel":
           need(result?.cancelled===true);return await this.refresh("二维码已撤销。");
         case "hdc_family/enroll_deny":
-          need(result?.done===true);return await this.refresh("已拒绝申请。");
+          need(result?.done===true);return await this.refresh(this.request.state==="approved"?"已撤销批准。":"已拒绝申请。");
         case "hdc_family/enroll_approve":this.received(result);break;
       }
     }finally{this.busy=false}
@@ -365,8 +492,9 @@ export class Enroll{
       if(d.enrollEdit!=null)return this.edit(this.index,true);
       if(d.enrollReview!=null)return this.review();
       if(d.enrollDeny!=null){
-        this.show("拒绝这份申请？",row("昵称",this.request.name)+row("登录名",this.request.username)+
-          '<p>不会创建账号。家人需要重新扫码申请。</p>'+actions(btn("edit","返回"),btn("reject","确认拒绝")));
+        const approved=this.request.state==="approved";
+        this.show(approved?"撤销这次批准？":"拒绝这份申请？",row("昵称",this.request.name)+row("登录名",this.request.username)+
+          '<p>不会创建账号。家人需要重新扫码申请。</p>'+actions(btn("edit","返回"),btn("reject",approved?"确认撤销":"确认拒绝")));
         this.pending={type:"hdc_family/enroll_deny",request_id:this.request.id};return;
       }
       if(!event.isTrusted)return;
@@ -375,13 +503,6 @@ export class Enroll{
         try{await navigator.clipboard.writeText(el.value);b.textContent="已复制"}
         catch{el.hidden=false;el.select();b.textContent="请手动复制"}
         return;
-      }
-      if(d.enrollReveal!=null){
-        const pw=this.q("[data-enroll-password]");
-        if(!pw.hidden)return this.hidePassword();
-        if(document.hidden||!secrets.has(this))return;
-        pw.textContent=secrets.get(this);pw.hidden=false;b.textContent="隐藏密码";
-        this.hideTimer=setTimeout(()=>this.hidePassword(),30000);return;
       }
       if(d.enrollStart!=null&&this.doc.available){
         if(this.doc.link_expires*1000>Date.now()){

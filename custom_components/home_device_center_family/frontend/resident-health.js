@@ -13,10 +13,22 @@ const style='<style>\n'+
   '#familyHealth .warn dt span,#familyHealth [role=alert]{color:var(--hot);font-weight:560}\n'+
   '#familyHealth nav{display:flex;gap:4px 20px;flex-wrap:wrap;font-size:.92rem;margin-top:8px}\n'+
   '#familyHealth .healthHint{font-size:.875rem;margin:5px 0 0}\n'+
+  '#familyHealth .diagnosis{padding:18px 0 0}#familyHealth .diagnosis h3{margin:0 0 6px}\n'+
+  '#familyHealth .diagnosis details{border-bottom:1px solid var(--line)}\n'+
+  '#familyHealth .diagnosis summary{padding:12px 0;cursor:pointer;min-height:46px}\n'+
+  '#familyHealth .diagnosis summary::marker{color:var(--muted)}\n'+
+  '#familyHealth .diagnosis p,#familyHealth .diagnosis h4{font-size:.9rem;color:var(--muted);margin:0 0 10px;font-weight:400}\n'+
+  '#familyHealth .diagnosis h4{font-weight:600;margin:14px 0 3px;color:var(--ink)}\n'+
+  '#familyHealth .diagnosis ul{list-style:none;margin:0 0 12px;padding:0}\n'+
+  '#familyHealth .diagnosis li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:5px 0;min-height:44px;font-size:.95rem}\n'+
+  '#familyHealth .diagnosis li+li{border-top:1px solid var(--line)}\n'+
+  '#familyHealth .diagnosis li>span{min-width:0;overflow-wrap:anywhere}#familyHealth .diagnosis small{display:block;margin-top:3px}\n'+
+  '#familyHealth .diagnosis a{flex:none;font-size:.9rem}\n'+
   '@media(max-width:800px){#familyHealth{max-width:100vw}}\n</style>';
 const known={xiaomi_home:"米家",uiot_home:"UIOT",uiot_floor:"地暖",midea:"美的",homekit:"HomeKit",
   homekit_controller:"HomeKit 设备",mqtt:"MQTT",matter:"Matter",esphome:"ESPHome",zha:"Zigbee",
-  hue:"Hue",thread:"Thread",bluetooth:"蓝牙",backup:"备份",hassio:"Supervisor",other:"其他集成"};
+  hue:"Hue",thread:"Thread",bluetooth:"蓝牙",backup:"备份",hassio:"Supervisor",other:"其他集成",
+  mobile_app:"移动应用",cast:"Google Cast",dlna_dmr:"DLNA",dreame_vacuum:"追觅"};
 const valid=n=>Number.isSafeInteger(n)&&n>=0;
 const clock=n=>valid(n)&&n>0&&n<253402300800;
 const pad=n=>String(n).padStart(2,"0");
@@ -90,11 +102,75 @@ function integrations(x){
   return row("集成",x.loaded+" / "+x.total+" 项已加载",info.join(" · "),!!x.failed);
 }
 
+const groups={
+  unavailable:["全部不可用","先在品牌 App 查看设备。若那里也无法使用，请核对供电和连接。若那里正常，查看 HA 集成是否提示重新登录。"],
+  partial:["部分不可用","部分功能仍有数据。打开设备详情，核对哪些功能不可用以及集成是否支持。"],
+  unknown:["状态待确认","部分功能还没有明确状态。等待下次上报后刷新，事件类设备可能只在触发时上报。"],
+  empty:["无主要功能","没有可用于判断的主要功能。设备可能只有配置或诊断信息，也可能有功能已被隐藏或停用。"]
+};
+const notes={
+  gateway:"上级网关报告断开。先检查网关的供电和网络。",
+  entry:"对应的集成加载异常。先到集成页查看提示。",
+  missing:"HA 未收到当前状态，历史值不参与判断。"
+};
+function diagnosticRow(item,index){
+  const name=typeof item.name==="string"&&item.name.trim()&&item.name.length<=48?item.name:"设备 "+index;
+  const reason=typeof item.reason==="string"&&Object.hasOwn(notes,item.reason)?notes[item.reason]:"";
+  const detail=[item.kind==="partial"?item.down+" / "+item.total+" 项不可用":"",reason].filter(Boolean).join("。");
+  const id=item.device_id;
+  const link=typeof id==="string"&&/^[a-f0-9]{32}$/.test(id)?
+    '<a href="/config/devices/device/'+id+'" target="_blank" rel="noopener noreferrer" aria-label="查看'+esc(name)+'的设备详情">详情 ↗</a>':"";
+  return '<li><span>'+esc(name)+(detail?'<small>'+esc(detail)+'</small>':"")+'</span>'+link+'</li>';
+}
+function diagnoses({diagnostics,devices}){
+  if(!Array.isArray(diagnostics)||!totals(devices,["ready","disabled","partial","unavailable","unknown"]))return "";
+  const count=devices.unavailable+devices.partial+devices.unknown;
+  if(!count)return "";
+  const buckets=new Map(),used=new Set();
+  let n=0;
+  for(const item of diagnostics.slice(0,250)){
+    if(!item||typeof item.kind!=="string"||!Object.hasOwn(groups,item.kind)||
+        !valid(item.total)||!valid(item.down)||item.down>item.total||
+        (item.kind==="empty")!==(item.total===0)||
+        (item.kind==="unavailable"&&item.down!==item.total)||
+        (item.kind==="partial"&&(!item.down||item.down===item.total))||
+        (item.kind==="unknown"&&item.down))continue;
+    if(item.device_id&&used.has(item.device_id))continue;
+    if(item.device_id)used.add(item.device_id);
+    const source=typeof item.source==="string"&&Object.hasOwn(known,item.source)?known[item.source]:"其他集成";
+    if(!buckets.has(item.kind))buckets.set(item.kind,new Map());
+    const group=buckets.get(item.kind);
+    if(!group.has(source))group.set(source,[]);
+    group.get(source).push(item);
+    n++;
+  }
+  const body=Object.entries(groups).map(([key,[title,hint]])=>{
+    const bySource=buckets.get(key);if(!bySource)return "";
+    let total=0;
+    const lists=[...bySource.entries()].sort((a,b)=>b[1].length-a[1].length).map(([source,items])=>{
+      total+=items.length;
+      const label=source==="其他集成"&&key==="empty"?"来源待确认":source;
+      const multi=key==="unavailable"&&source!=="其他集成"&&items.length>1;
+      const advice=multi?'<p>多台设备来自同一集成，建议先检查该集成和共用网关。</p>':"";
+      const listed=items.filter(x=>key!=="empty"||x.name||x.device_id);
+      const anonymous=items.length-listed.length;
+      const lines=listed.map((item,i)=>diagnosticRow(item,i+1)).join("");
+      return '<h4>'+esc(label)+' · '+items.length+' 台</h4>'+advice+
+        (lines?'<ul>'+lines+'</ul>':"")+(anonymous?'<p>'+anonymous+' 台没有可见功能，无法进一步判断。</p>':"");
+    }).join("");
+    return '<details data-diagnosis="'+key+'"><summary>'+title+' · '+total+' 台</summary><p>'+hint+'</p>'+lists+'</details>';
+  }).join("");
+  const more=n<count?'<p>已列出 '+n+' / '+count+' 台。其余请到设备列表查看。</p>':"";
+  const note=buckets.has("empty")?'<p>「状态待确认」中没有主要功能的设备已单独列出。</p>':"";
+  return '<section class="diagnosis" aria-label="设备诊断"><h3>设备诊断</h3>'+note+more+body+'</section>';
+}
+
 export function healthReport(report){
   if(!clock(report?.checked_at))throw Error("invalid");
   const now=report.checked_at;
   return '<dl>'+core(report.core)+storage(report.storage)+backups(report.backup,now)+
     integrations(report.integrations)+gateways(report.gateways)+equipment(report.devices)+'</dl>'+
+    diagnoses(report)+
     '<nav aria-label="前往 Home Assistant">'+
     '<a href="/config/integrations" target="_blank" rel="noopener noreferrer">集成 ↗</a>'+
     '<a href="/config/devices" target="_blank" rel="noopener noreferrer">设备列表 ↗</a>'+

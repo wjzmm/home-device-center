@@ -27,7 +27,9 @@ _COMMAND = "hdc_family/health"
 _KNOWN = frozenset((
     "xiaomi_home", "uiot_home", "uiot_floor", "midea", "homekit", "homekit_controller",
     "mqtt", "matter", "esphome", "zha", "hue", "thread", "bluetooth", "backup", "hassio",
+    "mobile_app", "cast", "dlna_dmr", "dreame_vacuum",
 ))
+_LIMIT = 250
 _ERROR = {"setup_error", "setup_retry", "migration_error", "failed_unload"}
 _BACKUP_KEYS = {
     "automatic_backup": "event", "automatic_backup_event": "event",
@@ -115,17 +117,61 @@ def _integrations(entries):
     return result
 
 
-def _equipment(devices, entities, states):
+def _display_name(device):
+    """Keep short device labels. Do not copy network addresses, credentials or serial numbers."""
+    text = getattr(device, "name_by_user", None) or getattr(device, "name", None)
+    if not isinstance(text, str) or not 0 < len(text) <= 48:
+        return None
+    text = text.strip()
+    if (not re.fullmatch(r"[\w ·、（）()\-]+", text)
+            or re.search(r"\d{5}|[a-f0-9]{10}|[a-z0-9_-]{20}|(?:[a-f0-9]{2}[- ]){5}"
+                         r"|token|password|secret|密码|密钥|验证码|序列号|账号|户号", text, re.I)
+            or sum(c.isdigit() for c in text) >= 7):
+        return None
+    return text
+
+
+def _diagnostic(device, entries, values, kind, signals, failed):
+    """Explain only observable conditions. State values and entity identifiers stay local."""
+    if not entries:
+        # No visible, readable entity. Do not identify this device, even to a stale admin.
+        return {"kind": "empty", "source": "other", "total": 0, "down": 0}
+    reason = None
+    main = [e for e in entries if not e.entity_category]
+    affected = [e for e, value in zip(main, values)
+                if value == "unavailable" or (kind == "unknown" and value in (None, "", "unknown"))]
+    sources = {e.platform for e in (affected or entries)}
+    source = next(iter(sources)) if len(sources) == 1 else None
+    if not values:
+        kind = "empty"
+    elif affected and all(getattr(e, "config_entry_id", None) in failed for e in affected):
+        reason = "entry"
+    elif signals.get(getattr(device, "via_device_id", None)) == {"off"}:
+        reason = "gateway"
+    elif kind == "unknown" and None in values:
+        reason = "missing"
+    row = {"kind": kind, "source": source if source in _KNOWN else "other",
+           "total": len(values), "down": values.count("unavailable"),
+           "name": _display_name(device), "reason": reason}
+    # Only the opaque registry key required by the HA details link.
+    if isinstance(device.id, str) and re.fullmatch(r"[a-f0-9]{32}", device.id):
+        row["device_id"] = device.id
+    return row
+
+
+def _equipment(devices, entities, states, *, diagnostics=None, failed=frozenset()):
     """A missing state does not prove an outage. A bridge may expose no heartbeat."""
     counts = dict(total=len(devices), ready=0, partial=0, unavailable=0, unknown=0, disabled=0)
-    active = {d.id for d in devices if not d.disabled_by}
+    active = {d.id: d for d in devices if not d.disabled_by}
     counts["disabled"] = len(devices) - len(active)
     parents = {d.via_device_id for d in devices if d.id in active and getattr(d, "via_device_id", None) in active}
     signals = defaultdict(set)
     main = defaultdict(list)
+    visible = defaultdict(list)
     for item in entities:
         if item.device_id not in active:
             continue
+        visible[item.device_id].append(item)
         s = states.get(item.entity_id)
         current = s if s and not s.attributes.get("restored") else None
         if (item.device_id in parents and item.entity_id.startswith("binary_sensor.")
@@ -135,6 +181,8 @@ def _equipment(devices, entities, states):
         if not item.entity_category:
             main[item.device_id].append(current.state if current else None)
 
+    # Limit work as well as response size. Always prioritize unavailable devices.
+    buckets = {"unavailable": [], "partial": [], "unknown": [], "empty": []}
     for uid in active:
         values = main[uid]
         down = values.count("unavailable")
@@ -149,6 +197,15 @@ def _equipment(devices, entities, states):
         else:
             kind = "ready"
         counts[kind] += 1
+        if diagnostics is not None and kind != "ready":
+            queue = buckets[kind if values else "empty"]
+            if len(queue) < _LIMIT:
+                queue.append(uid)
+    if diagnostics is not None:
+        for kind, queue in buckets.items():
+            for uid in queue[:_LIMIT - len(diagnostics)]:
+                diagnostics.append(_diagnostic(
+                    active[uid], visible[uid], main[uid], kind, signals, failed))
     bridges = dict(total=len(parents), connected=0, disconnected=0, unknown=0)
     for uid in parents:
         seen = signals[uid]
@@ -171,8 +228,13 @@ def _snapshot(hass, user, storage):
         "storage": storage, "backup": None, "devices": None, "gateways": None, "integrations": None,
     }
     # A missing optional source must not turn the entire report green or hide other results.
+    failed = set()
     try:
-        report["integrations"] = _integrations(hass.config_entries.async_entries())
+        entries = list(hass.config_entries.async_entries())
+        report["integrations"] = _integrations(entries)
+        failed = {entry.entry_id for entry in entries if getattr(entry, "entry_id", None)
+                  and not entry.disabled_by and getattr(entry, "source", None) != "ignore"
+                  and getattr(entry.state, "value", entry.state) in _ERROR}
     except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
         pass
     try:
@@ -181,7 +243,10 @@ def _snapshot(hass, user, storage):
                     and user.permissions.check_entity(e.entity_id, POLICY_READ)]
         report["backup"] = _backup(entities, hass.states, now)
         devices = dr.async_get(hass).devices.values()
-        report["devices"], report["gateways"] = _equipment(devices, entities, hass.states)
+        diagnostics = []
+        report["devices"], report["gateways"] = _equipment(
+            devices, entities, hass.states, diagnostics=diagnostics, failed=failed)
+        report["diagnostics"] = diagnostics
     except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
         pass
     return report
