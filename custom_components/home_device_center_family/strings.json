@@ -1,0 +1,15 @@
+{
+  "title": "Home Device Center Family",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add Device Center",
+        "description": "Add the administrator sidebar and two standalone pages. After setup, open [Home](/home-device-family-app/index.html) or [Manage](/home-device-family-app/admin.html) and sign in with your own Home Assistant account. Installation leaves existing dashboards, devices and automations untouched."
+      }
+    },
+    "abort": {
+      "already_configured": "Home Device Center Family is already configured.",
+      "panel_conflict": "Another panel already uses /home-device-center. The current panel has been left unchanged."
+    }
+  }
+}

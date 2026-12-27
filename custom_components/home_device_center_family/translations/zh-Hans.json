@@ -1,0 +1,15 @@
+{
+  "title": "家庭中心",
+  "config": {
+    "step": {
+      "user": {
+        "title": "添加家庭中心",
+        "description": "添加管理员侧栏和两个独立入口。完成后打开 [我的家](/home-device-family-app/index.html) 或 [家庭管理](/home-device-family-app/admin.html)，使用自己的 HA 账号登录。安装不会操作设备或修改现有面板和自动化。"
+      }
+    },
+    "abort": {
+      "already_configured": "家庭中心已添加。",
+      "panel_conflict": "其他面板已使用 /home-device-family 路径。现有面板已保留。"
+    }
+  }
+}
