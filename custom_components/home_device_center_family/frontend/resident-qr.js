@@ -6,7 +6,7 @@ export function qrSvg(url){
   if(typeof url!=="string"||url.length>512||!/^[\x21-\x7e]+$/.test(url))throw Error("invalid_link");
   const link=new URL(url);
   if(!/^https?:$/.test(link.protocol)||link.username||link.password||link.search||
-     !link.pathname.endsWith("/index.html")||!/^#invite=[A-Za-z0-9_-]{43}$/.test(link.hash)||
+     !link.pathname.endsWith("/index.html")||!/^#(?:invite|apply)=[A-Za-z0-9_-]{43}$/.test(link.hash)||
      link.href!==url)throw Error("invalid_link");
   const code=qrcode(0,"M");
   code.addData(url,"Byte");

@@ -38,10 +38,11 @@ nav button{min-height:44px;position:relative;font-size:15px;color:var(--muted);f
 nav button[aria-pressed=true]{color:var(--blue);font-weight:620}
 nav button[aria-pressed=true]::after{content:"";height:3px;background:var(--blue);border-radius:3px 3px 0 0;position:absolute;inset:auto 0 0}
 .counter:not(:empty){font-variant-numeric:tabular-nums;font-size:12px;min-width:18px;padding:1px 5px;border-radius:12px;color:var(--blue);background:var(--tint)}
-#management{display:flex;flex:none;justify-content:space-between;align-items:center;padding:12px 21px;border-bottom:1px solid var(--line);gap:8px}
+#management{display:flex;flex-wrap:wrap;flex:none;justify-content:space-between;align-items:center;padding:12px 21px;border-bottom:1px solid var(--line);gap:8px}
 .hcCategories{display:flex;background:var(--tile);border-radius:11px;padding:3px;gap:2px}
 .hcCategories button{font-weight:520;font-size:14px;padding:0 21px;min-height:34px;border-radius:8px;color:var(--muted)}
 .hcCategories button[aria-pressed=true]{background:var(--paper);color:var(--ink);box-shadow:0 1px 4px #2638481c}
+#management .link{white-space:nowrap;font-size:14px;min-height:38px}
 #management .hcAdd{min-height:38px;gap:6px;font-weight:540;color:var(--blue);font-size:14px;border-radius:10px;padding-inline:12px}
 #management .hcAdd svg{width:18px;height:18px}
 #management .hcAdd:hover,#management .hcAdd[aria-pressed=true]{background:var(--tint)}

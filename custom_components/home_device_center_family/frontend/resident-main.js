@@ -17,10 +17,12 @@ const mode=matchMedia("(prefers-color-scheme: dark)");
 const symbol=p=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+p+'"/></svg>';
 const mark=symbol("M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10");
 const person=symbol("M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0M15 9a3 3 0 1 1-6 0 3 3 0 0 1 6 0M5.6 19a6.7 5.7 0 0 1 12.8 0");
-let invite=null,offered=false;
+let applying=false,enroll,health,invite=null,offered=false;
 let auth,session,conn,page,sharing,revision=0,retries=0,timer,loginId,checking=false;
 function clean(){
   offered=false;revision++;clearTimeout(timer);checking=false;
+  enroll?.destroy();enroll=null;
+  health?.destroy();health=null;
   sharing?.destroy();sharing=null;
   page?.destroy();page=null;
   session?.stop();session=null;
@@ -42,7 +44,7 @@ function shell(user){
   app.innerHTML='<header class="siteHead">'+
     (admin?'<a class="back" href="./index.html">'+symbol("m15 5-7 7 7 7")+'我的家</a>':'')+
     '<h1>'+title+'</h1><div class="topActions">'+
-    (admin&&user.is_admin?'<button data-sharing aria-label="家庭共享" disabled>共享</button>':'')+
+    (admin&&user.is_admin?'<button data-sharing aria-label="家庭共享" disabled>共享</button><button data-open-enroll aria-label="账号申请" disabled>申请</button><button data-open-health aria-label="系统健康" disabled>健康</button>':'')+
     (!admin&&user.is_admin?'<a href="./admin.html">管理</a>':'')+
     '<button data-account aria-label="我的账号">'+person+'</button></div></header><div id="content">'+
     '<div role="status" class="opening">正在读取设备…</div></div>'+
@@ -100,9 +102,11 @@ async function start(callback=false){
     const current=session;
     await current.start();if(round!==revision)return;
     if(admin){
-      const [{Sharing}]=await Promise.all([import("./resident-sharing.js"),import("./panel.js")]);if(round!==revision)return;
+      const [{Sharing},{Enroll},{Health}]=await Promise.all([import("./resident-sharing.js"),import("./resident-enroll.js"),import("./resident-health.js"),import("./panel.js")]);if(round!==revision)return;
       sharing=new Sharing(current,app);
-      app.querySelector("[data-sharing]").disabled=false;
+      enroll=new Enroll(current,app);
+      health=new Health(current,app);
+      for(const b of app.querySelectorAll("[data-sharing],[data-open-enroll],[data-open-health]"))b.disabled=false;
       const panel=document.createElement("home-device-family-panel");
       panel.hass={...current.hass,themes:{darkMode:mode.matches}};
       panel.view="devices";panel.narrow=false;
@@ -163,6 +167,8 @@ app.addEventListener("click",async e=>{
     b.disabled=true;
     try{if(invite)rememberInvite(window,invite);await auth.begin(app.querySelector("#remember").checked)}catch{forgetInvite(window);login("无法开始登录，请检查浏览器存储权限。")}
   }
+  if(b.hasAttribute("data-open-enroll"))enroll?.open();
+  if(b.hasAttribute("data-open-health"))health?.open();
   if(b.hasAttribute("data-sharing"))sharing?.open();
   if(b.hasAttribute("data-account"))app.querySelector("#account").showModal();
   if(b.hasAttribute("data-close"))app.querySelector("#account").close();
@@ -176,9 +182,9 @@ window.addEventListener("storage",e=>{
   if((!e.key||e.key==="hdc.family.oauth.session.v1")&&loginId&&auth.current()?.refresh!==loginId)login("登录信息已更改。");
 });
 window.addEventListener("pagehide",clean);
-window.addEventListener("pageshow",e=>{if(e.persisted)start()});
-window.addEventListener("online",()=>{if(!conn&&auth.current())start()});
-mode.addEventListener("change",()=>page?.update());
+window.addEventListener("pageshow",e=>{if(e.persisted){applying=false;start()}});
+window.addEventListener("online",()=>{if(!applying&&!conn&&auth.current())start()});
+mode.addEventListener("change",()=>page?.update?.());
 document.addEventListener("visibilitychange",async()=>{
   if(document.hidden||!session||checking)return;
   if(loginId!==auth.current()?.refresh){login();return}
@@ -187,14 +193,27 @@ document.addEventListener("visibilitychange",async()=>{
   catch{if(round===revision)offline()}
   finally{if(round===revision)checking=false}
 });
+async function application(){
+  clean();applying=true;invite=null;
+  const round=revision;
+  const ticket=location.search?null:/^#apply=([a-zA-Z0-9_-]{43})$/.exec(location.hash)?.[1];
+  try{
+    history.replaceState(null,"",location.pathname);
+    const {openApplication}=await import("./resident-enroll.js");
+    if(round===revision)page=openApplication(app,ticket);
+  }catch{if(round===revision)app.textContent="未能打开申请，请重新扫码。"}
+}
 try{
   if(window.top.location.origin!==location.origin)throw Error();
   if(!admin){
-    invite=takeInvite(window);
+    if(!location.hash.startsWith("#apply"))invite=takeInvite(window);
     window.addEventListener("hashchange",()=>{
+      if(location.hash.startsWith("#apply")){application();return}
       if(!location.hash.startsWith("#invite"))return;
+      applying=false;
       invite=takeInvite(window);start();
     });
   }
-  auth=new Auth();start(true);
+  auth=new Auth();
+  if(!admin&&location.hash.startsWith("#apply"))application();else start(true);
 }catch{app.textContent="无法打开。请在浏览器中直接访问，并允许使用站点存储。"}

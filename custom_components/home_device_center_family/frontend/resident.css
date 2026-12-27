@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-:root{color-scheme:light dark;--ink:#191b1f;--paper:#fff;--muted:#656970;--blue:#0062d9;--line:#e5e6e9;--soft:#f4f5f7;--tint:#edf5ff;--hot:#a44112;--lamp:#9a5b00;--lit:#fff4db;--head:calc(66px + env(safe-area-inset-top));font:16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--paper);font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
+:root,:host{color-scheme:light dark;--ink:#191b1f;--paper:#fff;--muted:#656970;--blue:#0062d9;--line:#e5e6e9;--soft:#f4f5f7;--tint:#edf5ff;--hot:#a44112;--lamp:#9a5b00;--lit:#fff4db;--head:calc(66px + env(safe-area-inset-top));font:16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--paper);font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
 @media(prefers-color-scheme:dark){
-  :root{--paper:#16171a;--ink:#f6f6f8;--muted:#b2b5bc;--blue:#84baff;--soft:#25262a;--tint:#1e324c;--line:#36373d;--hot:#ffb489;--lit:#4a351a;--lamp:#ffca70}
+  :root,:host{--paper:#16171a;--ink:#f6f6f8;--muted:#b2b5bc;--blue:#84baff;--soft:#25262a;--tint:#1e324c;--line:#36373d;--hot:#ffb489;--lit:#4a351a;--lamp:#ffca70}
 }
 *{box-sizing:border-box}
 body,h1,h2,p,h3{margin:0}
@@ -100,7 +100,7 @@ dialog h3{margin:14px 0 5px}
 .sheetButtons button[data-send]{background:#0866d8;color:white}
 @media(prefers-color-scheme:dark){[data-logout]{color:#ff918a}}
 @media(max-width:800px){
-  :root{--head:calc(56px + env(safe-area-inset-top))}
+  :root,:host{--head:calc(56px + env(safe-area-inset-top))}
   .siteHead{padding-inline:max(17px,env(safe-area-inset-left));gap:8px}
   .topActions{gap:10px}
   #resident{display:block;height:auto;min-height:0}
@@ -161,3 +161,11 @@ dialog h3{margin:14px 0 5px}
 .joinBody p{font-size:.94rem;line-height:1.6;overflow-wrap:anywhere}
 .joinLinks{display:flex;justify-content:space-between;gap:12px;width:100%;flex-wrap:wrap}
 .joinLinks button:only-child{margin:auto}
+
+@media(max-width:620px){
+  body[data-view=admin] .siteHead{grid-template-columns:auto 1fr}
+  body[data-view=admin] .siteHead h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  body[data-view=admin] .topActions{gap:9px}
+  body[data-view=admin] .topActions button{margin-right:0}
+}
+@media(max-width:365px){body[data-view=admin] .siteHead{padding-inline:8px}body[data-view=admin] .topActions{gap:3px}}

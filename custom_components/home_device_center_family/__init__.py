@@ -13,7 +13,7 @@ from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
-from . import household
+from . import enrollment, health, household
 from .const import APP_URL, DOMAIN, ELEMENT_NAME, PANEL_PATH, STATIC_URL
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -27,7 +27,7 @@ def _app_ready() -> bool:
     assets = ("panel.js", "resident-main.js", "resident.css", "resident-auth.js",
               "resident-session.js", "resident-home.js", "resident-model.js",
               "resident-map.js", "resident-socket.js", "vendor-sha256.js",
-              "resident-sharing.js", "resident-qr.js", "vendor-qr.js", "resident-join.js", "resident-personal.js", "resident-capabilities.js")
+              "resident-sharing.js", "resident-enroll.js", "resident-health.js", "resident-qr.js", "vendor-qr.js", "resident-join.js", "resident-personal.js", "resident-capabilities.js")
     return all((ASSETS / name).is_file() for name in assets) and all(
         (PAGES / name).is_file() for name in ("admin.html", "index.html")
     )
@@ -58,6 +58,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     language = (hass.config.language or "en").lower()
     await household.async_setup(hass)
     try:
+        await enrollment.async_setup(hass)
+        await health.async_setup(hass)
         await panel_custom.async_register_panel(
             hass,
             frontend_url_path=PANEL_PATH,
@@ -70,6 +72,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             trust_external=False,
         )
     except BaseException:
+        await health.async_unload(hass)
+        await enrollment.async_unload(hass)
         await household.async_unload(hass)
         raise
     # Removal is by URL only. Retain the actual panel so that unloading this
@@ -80,6 +84,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Remove only the panel created by this entry."""
+    await health.async_unload(hass)
+    await enrollment.async_unload(hass)
     await household.async_unload(hass)
     current = hass.data.get(frontend.DATA_PANELS, {}).get(PANEL_PATH)
     if current is not None and current is entry.runtime_data:

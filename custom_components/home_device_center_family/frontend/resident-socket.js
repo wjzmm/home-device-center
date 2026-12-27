@@ -6,6 +6,7 @@ const HEARTBEAT = 30000;
 const knownErrors = new Set([
   "unauthorized", "forbidden", "unknown_command", "invalid_format", "not_found",
   "conflict", "storage", "invalid", "offline", "failed",
+  "unavailable", "duplicate", "expired", "partial", "invalid_invite", "busy",
   "invalid_request", "service_not_found", "timeout", "auth_invalid",
 ]);
 const failure = code => ({code});

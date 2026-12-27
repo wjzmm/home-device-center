@@ -383,14 +383,7 @@ class _Household:
                     return _issue(self.invitations, hass, user, users, msg)
                 updated = _change(hass, doc, user, users, action, msg)
 
-            updated["revision"] += 1
-            try:
-                await self.store.async_save(updated)
-                stamp, persisted = await hass.async_add_executor_job(_snapshot, self.store.path)
-                require(persisted == updated)
-            except Exception as exc:
-                raise _Rejected("storage") from exc
-            self.doc, self.fingerprint = persisted, stamp
+            await self.save(hass, updated)
             # Other accounts can still accept their own offers against the
             # latest document. Only a drawing change affects the entire family.
             if action == "publish":
@@ -399,6 +392,17 @@ class _Household:
                 self.invitations.pop(msg["user_id"], None)
             return {"revision": updated["revision"]}
 
+
+    async def save(self, hass, updated):
+        """Called only by a current holder of the household lock."""
+        updated["revision"] += 1
+        try:
+            await self.store.async_save(updated)
+            stamp, persisted = await hass.async_add_executor_job(_snapshot, self.store.path)
+            require(persisted == updated)
+        except Exception as exc:
+            raise _Rejected("storage") from exc
+        self.doc, self.fingerprint = persisted, stamp
 
 def _command(action):
     schema = {vol.Required("type"): f"hdc_family/{action}"}

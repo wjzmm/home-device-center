@@ -65,6 +65,8 @@ function skeleton(){
     <section id="routines" aria-label="自动化总览" hidden></section>
     <div id="management" role="group" aria-label="管理分类" hidden>
       <div class="hcCategories"><button data-view="devices">设备</button><button data-view="rooms">房间</button><button data-view="tidy">整理</button><button data-view="family">成员</button><button id="mapSettings">户型</button></div>
+      <button id="enrollApp" class="link" hidden>账号申请</button>
+      <button id="healthApp" class="link" hidden>系统健康</button>
       <a id="shareApp" class="link" href="/home-device-family-app/admin.html" target="_blank" rel="noopener noreferrer" hidden>家庭共享 ↗</a>
       <button class="hcAdd" data-view="inbox">${icon("discover")}接入设备</button>
     </div>
@@ -114,6 +116,7 @@ export class HomeDeviceCenter extends HTMLElement {
     this.storageEvent=event=>{if(this.store&&(!event.key||event.key===this.store.key))this.loadPrefs()};
     this.feed=new HaFeed(value=>{this.data=value;this.requestDraw()});
     this.shadowRoot.addEventListener("click",e=>this.click(e));
+    for(const name of ["health","enroll"])this.$(name+"App").addEventListener("click",()=>this.openTool(name));
     this.$("search").addEventListener("input",()=>this.filterChanged());
     for(const key of ["source","status"])this.$(key).addEventListener("change",()=>this.filterChanged());
     this.shadowRoot.addEventListener("keydown",e=>{
@@ -171,7 +174,7 @@ export class HomeDeviceCenter extends HTMLElement {
     if(manage)this.lastManagement=this.view;
     this.$("management").hidden=!manage;
     this.shadowRoot.querySelector(".panes").hidden=!manage||this.view==="family";
-    for(const b of this.shadowRoot.querySelectorAll("nav button,#management button")){
+    for(const b of this.shadowRoot.querySelectorAll("nav button,#management button[data-view]")){
       const selected=b.dataset.view===(b.closest("nav")&&manage?"manage":this.view);
       b.setAttribute("aria-pressed",String(selected));
     }
@@ -215,12 +218,13 @@ export class HomeDeviceCenter extends HTMLElement {
       try{if(!this.hasAttribute("offline-demo"))storage=window.localStorage}catch{}
       try{this.store=new Preferences(value.user.id,storage)}catch{this.store=new Preferences("temporary",null)}
     }
+    if(this.tools&&this.tools.session.conn!==value?.connection)this.closeTools();
     this._hass=value;
     this.toggleAttribute("dark",!!value?.themes?.darkMode);
     if(this.isConnected){this.feed.update(value);this.requestDraw()}
   }
   connectedCallback(){
-    this.$("shareApp").hidden=location.pathname!=="/home-device-family";
+    for(const key of ["shareApp","healthApp","enrollApp"])this.$(key).hidden=location.pathname!=="/home-device-family";
     if(this._hass&&!this.store)this.hass=this._hass;
     this.resize=new ResizeObserver(([e])=>{
       this.compact=e.contentRect.width<750;
@@ -242,7 +246,39 @@ export class HomeDeviceCenter extends HTMLElement {
     this.feed.stop();
     this.wipe();
   }
+  closeTools(){
+    if(!this.tools)return;
+    this.tools.health?.destroy();this.tools.enroll?.destroy();
+    this.tools.host.remove();this.tools=null;
+  }
+  async openTool(name){
+    const panel=this,{connection:conn,user}=this._hass||{};
+    if(!user?.is_admin||!conn||location.pathname!=="/home-device-family")return;
+    if(!this.tools){
+      const host=document.createElement("div"),root=host.attachShadow({mode:"open"});
+      this.shadowRoot.append(host);
+      const session={conn,user,applicationBase:new URL("/home-device-family-app/admin.html",location.origin).href,
+        get live(){return panel.isConnected&&panel.tools?.session===session&&panel._hass?.connection===conn&&panel._hass?.user?.id===user.id&&panel._hass.user.is_admin},
+        async check(){
+          const me=await conn.sendMessagePromise({type:"auth/current_user"});
+          if(!this.live||me?.id!==user.id||!me.is_admin)throw Object.assign(Error(),{code:"unauthorized"});
+        }};
+      const css=document.createElement("link");css.rel="stylesheet";css.href=new URL("./resident.css",import.meta.url).href;
+      const ready=new Promise((resolve,reject)=>{css.onload=resolve;css.onerror=reject});
+      root.append(css);
+      this.tools={session,host,root,ready};
+    }
+    const t=this.tools;
+    try{
+      await t.ready;
+      const Tool=name==="health"?(await import("./resident-health.js")).Health:(await import("./resident-enroll.js")).Enroll;
+      if(!t.session.live)return;
+      t[name]??=new Tool(t.session,t.root);
+      t[name].open();
+    }catch{if(t===this.tools){this.closeTools();this.flash("暂时无法打开，请刷新页面。")}}
+  }
   wipe(){
+    this.closeTools();
     this.space.reset();this.routines.reset();this.family.reset();this.lastManagement=null;
     this.editor.close();this.store=null;
     clearTimeout(this.toastTimer);this.$("snack").hidden=true;this.$("snack").replaceChildren();
